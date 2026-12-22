@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {publishPlatform, platformPlan, distributionFiles} from './platform-release.mjs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {Readable} from 'node:stream';
@@ -40,16 +41,7 @@ export function approveComparison(comparison, sha) {
     && comparison.merge_base_commit?.sha === sha;
 }
 
-export function distributionFiles(version, platform) {
-  if (!versionPattern.test(version)) throw new PublicError('Invalid release version.');
-  const labels = {'windows-x64': 'Windows-x86_64', 'macos-x64': 'macOS-Intel', 'macos-arm64': 'macOS-Silicon'};
-  if (!Object.hasOwn(labels, platform)) throw new PublicError('Unsupported build platform.');
-  const stem = `VoiidStudiosLauncher-${version}+${labels[platform]}`;
-  return platform === 'windows-x64'
-    ? [stem + '.exe', stem + '.exe.sig', 'latest.json']
-    : [stem + '.dmg', stem + '.app.tar.gz', stem + '.app.tar.gz.sig',
-      platform === 'macos-x64' ? 'latest-macos.json' : 'latest-macos-arm64.json'];
-}
+export {distributionFiles} from './platform-release.mjs';
 
 export function copyDistribution(input, output, files) {
   debug(`Copying distribution: ${files.length} expected file(s).`);
@@ -179,15 +171,9 @@ async function main() {
     const checks = {
       SOURCE_READ_TOKEN: Boolean(process.env.SOURCE_READ_TOKEN?.trim()),
       UPDATER_PRIVATE_KEY: Boolean(process.env.UPDATER_PRIVATE_KEY?.trim()),
-      APP_ID: Boolean(process.env.APP_ID?.trim()),
-      APP_PRIVATE_KEY: Boolean(process.env.APP_PRIVATE_KEY?.trim()),
     };
-    debug(`Credentials present: ${Object.entries(checks).map(([name, ok]) => `${name}=${ok}`).join(', ')}; PUBLISH=${process.env.PUBLISH}`);
-    if (!checks.SOURCE_READ_TOKEN || !checks.UPDATER_PRIVATE_KEY
-        || (process.env.PUBLISH === 'true' && (!checks.APP_ID || !checks.APP_PRIVATE_KEY))) {
-      const missing = Object.entries(checks)
-        .filter(([name, ok]) => !ok && (process.env.PUBLISH === 'true' || !name.startsWith('APP_')))
-        .map(([name]) => name);
+    if (!checks.SOURCE_READ_TOKEN || !checks.UPDATER_PRIVATE_KEY) {
+      const missing = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
       throw new PublicError(`Required bridge credential is missing: ${missing.join(', ')}.`);
     }
   } else if (command === 'download' || command === 'website-download') {
@@ -214,9 +200,10 @@ async function main() {
     fs.rmSync(archive);
     debug(`Source root entries after extraction: ${listEntries(source)}`);
     publicStage = 'source-version';
-    await version();
+    const releaseVersion = await version();
     if (command === 'download' && process.env.GITHUB_OUTPUT) {
       const label = fs.readFileSync(path.join(source, 'VERSION'), 'utf8').trim();
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${releaseVersion}\n`);
       fs.appendFileSync(process.env.GITHUB_OUTPUT, `channel=${label.toUpperCase().endsWith('PTB') ? 'beta' : 'stable'}\n`);
     }
   } else if (command === 'install') {
@@ -260,22 +247,21 @@ async function main() {
     const input = path.join(desktop, 'release', ...(platform === 'windows-x64' ? [] : [platform]));
     const destination = path.join(root, 'distribution');
     debug(`Export platform: ${platform}; release directory entries: ${listEntries(input)}`);
-    copyDistribution(input, destination, distributionFiles(await version(), platform));
-    output(destination);
-  } else if (command === 'merge') {
-    publicStage = 'manifest-merge';
-    run(process.execPath, [path.join(desktop, 'scripts/merge-release.mjs')]);
     const releaseVersion = await version();
-    const files = ['windows-x64', 'macos-x64', 'macos-arm64'].flatMap(platform => distributionFiles(releaseVersion, platform))
-      .filter(name => !name.endsWith('.sig'));
-    const destination = path.join(root, 'distribution');
-    debug(`Combined release directory entries: ${listEntries(path.join(desktop, 'release-combined'))}`);
-    copyDistribution(path.join(desktop, 'release-combined'), destination, files);
+    copyDistribution(input, destination, distributionFiles(releaseVersion, platform));
+    const plan = platformPlan(destination, platform, releaseVersion);
+    fs.writeFileSync(path.join(destination, plan.manifestName), JSON.stringify(plan.manifest, null, 2) + '\n');
+    fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${releaseVersion}\n`);
     output(destination);
   } else if (command === 'publish') {
     publicStage = 'release-publication';
-    await version();
-    run(process.execPath, [path.join(desktop, 'scripts/publish-ci.mjs')]);
+    const {EXPECTED_PLATFORM, RELEASE_VERSION, CHANNEL} = process.env;
+    // Do not import private build scripts while the release token is available.
+    const label = fs.readFileSync(path.join(source, 'VERSION'), 'utf8').trim().toUpperCase();
+    if (label.endsWith('INDEV')) throw new PublicError('INDEV versions are private and cannot be built or published on GitHub.');
+    if ((label.endsWith('PTB') ? 'beta' : 'stable') !== CHANNEL) throw new PublicError('Release channel mismatch.');
+    const plan = platformPlan(path.join(root, 'distribution'), EXPECTED_PLATFORM, RELEASE_VERSION);
+    publishPlatform(plan, CHANNEL);
   } else if (command === 'website-key') {
     publicStage = 'website-app-configuration';
     const {prepareAppKey} = await import(pathToFileURL(path.join(source, 'website/scripts/prepare-app-key.mjs')).href);

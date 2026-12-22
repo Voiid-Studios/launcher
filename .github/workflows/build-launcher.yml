@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       publish:
-        description: 'Publicar según VERSION: PTB como prerelease; estable como latest. INDEV bloqueado'
+        description: 'Publicar según VERSION: PTB como prerelease; estable por plataforma. INDEV bloqueado'
         default: false
         type: boolean
       release_tag:
@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       channel: ${{ steps.source.outputs.channel }}
+      version: ${{ steps.source.outputs.version }}
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       RELEASE_TAG: ${{ inputs.release_tag }}
@@ -42,9 +43,6 @@ jobs:
         env:
           SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
           UPDATER_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          APP_ID: ${{ secrets.PAGES_HUB_APP_ID }}
-          APP_PRIVATE_KEY: ${{ secrets.PAGES_HUB_APP_PRIVATE_KEY }}
-          PUBLISH: ${{ inputs.publish }}
         run: node .github/scripts/bridge.mjs preflight
       - name: Validate approved source and release version
         id: source
@@ -59,6 +57,8 @@ jobs:
     if: github.repository == 'Voiid-Studios/launcher' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -106,23 +106,31 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: installers-${{ matrix.platform }}
+          overwrite: true
           path: ${{ steps.export.outputs.path }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+      - name: Publish this platform immediately
+        if: "!cancelled() && inputs.publish && steps.export.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.export.outputs.version }}
+          CHANNEL: ${{ needs.preflight.outputs.channel }}
+        run: node .github/scripts/bridge.mjs publish
       - name: Remove temporary source, signing material and logs
         if: always()
         run: node .github/scripts/bridge.mjs clean
-  release:
-    needs: build
-    if: github.repository == 'Voiid-Studios/launcher' && github.ref == 'refs/heads/main'
+  sync-manifests:
+    needs: [preflight, build]
+    if: >-
+      !cancelled() && inputs.publish && needs.preflight.result == 'success' &&
+      needs.build.result != 'skipped' &&
+      github.repository == 'Voiid-Studios/launcher' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: write
-    env:
-      SOURCE_SHA: ${{ inputs.source_sha }}
-      RELEASE_TAG: ${{ inputs.release_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -131,37 +139,28 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Download approved release tooling into temporary storage
-        env:
-          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
-        run: node .github/scripts/bridge.mjs download
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: installers-*
-          path: ${{ runner.temp }}/voiid-bridge/source/desktop/release-parts
-          merge-multiple: true
-      - name: Validate and merge signed manifests
-        id: export
-        run: node .github/scripts/bridge.mjs merge
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: launcher-release
-          path: ${{ steps.export.outputs.path }}
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-      - name: Publish the complete release
-        if: inputs.publish
+      - name: Reconcile published update manifests for legacy clients
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/bridge.mjs publish
-      - name: Remove temporary source and logs
-        if: always()
-        run: node .github/scripts/bridge.mjs clean
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          CHANNEL: ${{ needs.preflight.outputs.channel }}
+        run: |
+          for delay in 0 10 30; do
+            sleep "$delay"
+            if node --input-type=module -e "import {syncManifests} from './.github/scripts/platform-release.mjs'; syncManifests(process.env.RELEASE_VERSION, process.env.CHANNEL, process.env.RUNNER_TEMP)"; then
+              exit 0
+            fi
+          done
+          exit 1
   publish-website:
-    needs: [preflight, release]
-    if: inputs.publish && needs.preflight.outputs.channel == 'stable' && github.repository == 'Voiid-Studios/launcher' && github.ref == 'refs/heads/main'
+    needs: [preflight, build]
+    if: >-
+      !cancelled() && inputs.publish && needs.preflight.result == 'success' &&
+      needs.build.result != 'skipped' && needs.preflight.outputs.channel == 'stable' &&
+      github.repository == 'Voiid-Studios/launcher' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/publish-website.yml
+    with:
+      source_sha: ${{ inputs.source_sha }}
     secrets:
       SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
       PAGES_HUB_APP_ID: ${{ secrets.PAGES_HUB_APP_ID }}
