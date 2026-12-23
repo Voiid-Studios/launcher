@@ -212,12 +212,13 @@ async function main() {
     if (process.arch !== process.env.EXPECTED_ARCH) throw new PublicError(`Runner architecture mismatch (got ${process.arch}, expected ${process.env.EXPECTED_ARCH}).`);
     npm(desktop, 'ci', '--no-audit', '--no-fund');
     npm(path.join(source, 'frontend'), 'ci', '--no-audit', '--no-fund');
-    run('rustup', ['toolchain', 'install', 'stable', '--profile', 'minimal', '--no-self-update']);
-    run('rustup', ['default', 'stable']);
+    const toolchain = process.env.EXPECTED_PLATFORM === 'windows-arm64' ? 'stable-aarch64-pc-windows-msvc' : 'stable';
+    run('rustup', ['toolchain', 'install', toolchain, '--profile', 'minimal', '--no-self-update']);
+    run('rustup', ['default', toolchain]);
   } else if (command === 'build') {
     publicStage = 'compilation-and-signing';
     await version();
-    const expected = process.platform === 'win32' ? 'windows-x64' : `macos-${process.arch}`;
+    const expected = process.platform === 'win32' ? `windows-${process.arch}` : `macos-${process.arch}`;
     debug(`Runner platform: ${expected}; expected: ${process.env.EXPECTED_PLATFORM}`);
     if (process.env.EXPECTED_PLATFORM !== expected) throw new PublicError(`Runner platform mismatch (got ${expected}, expected ${process.env.EXPECTED_PLATFORM}).`);
     if (!process.env.UPDATER_PRIVATE_KEY?.trim()) throw new PublicError('Original updater signing key is required.');
@@ -244,6 +245,11 @@ async function main() {
   } else if (command === 'export') {
     publicStage = 'distribution-export';
     const platform = process.env.EXPECTED_PLATFORM;
+    if (platform === 'windows-arm64') {
+      publicStage = 'windows-arm64-validation';
+      run(process.execPath, ['--test', 'test/runtime.test.mjs', 'test/update-signature.test.mjs'], desktop);
+      publicStage = 'distribution-export';
+    }
     const input = path.join(desktop, 'release', ...(platform === 'windows-x64' ? [] : [platform]));
     const destination = path.join(root, 'distribution');
     debug(`Export platform: ${platform}; release directory entries: ${listEntries(input)}`);

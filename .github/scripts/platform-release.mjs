@@ -6,11 +6,11 @@ import {isDeepStrictEqual} from 'node:util';
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
 export function distributionFiles(version, platform) {
   if (!versionPattern.test(version)) throw new Error('Invalid release version.');
-  const labels = {'windows-x64': 'Windows-x86_64', 'macos-x64': 'macOS-Intel', 'macos-arm64': 'macOS-Silicon'};
+  const labels = {'windows-x64': 'Windows-x86_64', 'windows-arm64': 'Windows-ARM64', 'macos-x64': 'macOS-Intel', 'macos-arm64': 'macOS-Silicon'};
   if (!Object.hasOwn(labels, platform)) throw new Error('Unsupported build platform.');
   const stem = `VoiidStudiosLauncher-${version}+${labels[platform]}`;
-  return platform === 'windows-x64'
-    ? [stem + '.exe', stem + '.exe.sig', 'latest.json']
+  return platform.startsWith('windows-')
+    ? [stem + '.exe', stem + '.exe.sig', platform === 'windows-x64' ? 'latest.json' : 'latest-windows-arm64.json']
     : [stem + '.dmg', stem + '.app.tar.gz', stem + '.app.tar.gz.sig',
       platform === 'macos-x64' ? 'latest-macos.json' : 'latest-macos-arm64.json'];
 }
@@ -20,6 +20,7 @@ const repo = 'Voiid-Studios/launcher';
 const metadataNames = ['latest.json','latest-macos.json','latest-macos-arm64.json'];
 const targets = {
   'windows-x64': {prefix:'wx', label:'Windows (x86-64)', key:'windows-x86_64'},
+  'windows-arm64': {prefix:'wa', label:'Windows (ARM64)', key:'windows-aarch64'},
   'macos-x64': {prefix:'mx', label:'MacOS (x86-64)', key:'darwin-x86_64'},
   'macos-arm64': {prefix:'ma', label:'MacOS (arm64)', key:'darwin-aarch64'},
 };

@@ -7,6 +7,7 @@ import {distributionFiles, platformPlan, publishPlatform, syncManifests} from '.
 
 const targets = [
   ['windows-x64','windows-x86_64','wx','Windows (x86-64)'],
+  ['windows-arm64','windows-aarch64','wa','Windows (ARM64)'],
   ['macos-x64','darwin-x86_64','mx','MacOS (x86-64)'],
   ['macos-arm64','darwin-aarch64','ma','MacOS (arm64)'],
 ];
@@ -84,7 +85,7 @@ function concurrentReleases(t) {
   const releases = new Map(), uploads = [];
   for (const plan of plans) {
     plan.manifest.platforms[plan.key].signature = 'sig-' + plan.tag;
-    // Both Mac runners only saw Windows when they prepared their own release.
+    // Other runners only saw Windows x64 when they prepared their own release.
     Object.assign(plan.manifest.platforms, plans[0].manifest.platforms);
     const copies = new Map(names.map(name => [name, JSON.stringify(plan.manifest)]));
     releases.set(plan.tag, {copies, name:plan.title, installers:plan.files.slice(0,-2)});
@@ -107,14 +108,14 @@ function concurrentReleases(t) {
   return {plans,releases,uploads,run, sync: (mock = run) => syncManifests('26.12.5','stable',plans[0].directory,mock)};
 }
 
-test('concurrent Mac publications converge for every possible latest tag and alias', t => {
+test('concurrent platform publications converge for every possible latest tag and alias', t => {
   const {plans,releases,uploads,sync} = concurrentReleases(t);
   sync();
   for (const {copies} of releases.values()) {
     assert.equal(copies.size, 3);
     for (const raw of copies.values()) {
       const {platforms} = JSON.parse(raw);
-      assert.equal(Object.keys(platforms).length,3);
+      assert.equal(Object.keys(platforms).length,plans.length);
       for (const {tag,key,url} of plans) assert.deepEqual(platforms[key], {url,signature:'sig-'+tag});
     }
   }
@@ -132,7 +133,7 @@ for (const mode of ['missing','draft','beta']) {
     sync();
     assert.ok(!uploads.includes(excluded));
     const data = JSON.parse(releases.get(plans[0].tag).copies.get('latest.json'));
-    assert.deepEqual(Object.keys(data.platforms), [plans[0].key,plans[2].key]);
+    assert.deepEqual(Object.keys(data.platforms), plans.filter(p => p.tag !== excluded).map(p => p.key));
   });
 }
 
